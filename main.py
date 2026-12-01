@@ -2,7 +2,8 @@ import os, asyncio, time, json, re, random, html
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from telethon import TelegramClient, events, Button
-from telethon.errors import FloodWaitError, UserNotParticipantError
+from telethon.errors import FloodWaitError, UserNotParticipantError, UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError
+from telethon import utils as tl_utils
 
 try:
     API_ID = int(os.environ.get("API_ID"))
@@ -19,17 +20,110 @@ except (TypeError, ValueError):
     exit(1)
 
 bot = TelegramClient('bot_official_session', API_ID, API_HASH).start(bot_token=BOT_TOKEN)
-FILE_DB = "partners_database.json"
+
+def fix_quote(t):
+    if not isinstance(t, str) or "&gt;" not in t:
+        return t
+    out, buf = [], []
+    def flush():
+        if buf:
+            out.append("<blockquote>" + "\n".join(buf) + "</blockquote>")
+            buf.clear()
+    for line in t.split("\n"):
+        s = line.lstrip()
+        if s.startswith("&gt;"):
+            buf.append(s[4:].lstrip(" "))
+        else:
+            flush()
+            out.append(line)
+    flush()
+    return "\n".join(out)
+
+_orig_send_message = bot.send_message
+_orig_edit_message = bot.edit_message
+
+async def _send_message_q(entity, message='', *args, **kwargs):
+    if isinstance(message, str):
+        message = fix_quote(message)
+    return await _orig_send_message(entity, message, *args, **kwargs)
+
+async def _edit_message_q(entity, message=None, text=None, *args, **kwargs):
+    if isinstance(message, str):
+        message = fix_quote(message)
+    if isinstance(text, str):
+        text = fix_quote(text)
+    return await _orig_edit_message(entity, message, text, *args, **kwargs)
+
+bot.send_message = _send_message_q
+bot.edit_message = _edit_message_q
+DATA_DIR = os.environ.get("DATA_DIR", ".")
+os.makedirs(DATA_DIR, exist_ok=True)
+FILE_DB = os.path.join(DATA_DIR, "partners_database.json")
 tagall_queue = asyncio.Queue()
 is_processing = False
 stop_current_tagall = False
 TZ = ZoneInfo("Asia/Jakarta")
-TMO_FILE = "tmo_schedule.json"
+TMO_FILE = os.path.join(DATA_DIR, "tmo_schedule.json")
 MANUAL_TAGALL = {}
 MANUAL_TAGALL_IDS = {}
 MANUAL_TAGALL_COOLDOWN = {}
 
 add_pt_state = {}
+
+USERS_FILE = os.path.join(DATA_DIR, "bot_users.json")
+
+def load_users():
+    if os.path.exists(USERS_FILE):
+        try:
+            with open(USERS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return set(int(x) for x in data)
+        except Exception:
+            pass
+    return set()
+
+def save_users():
+    with open(USERS_FILE, "w", encoding="utf-8") as f:
+        json.dump(sorted(BOT_USERS), f)
+
+BOT_USERS = load_users()
+
+def register_user(user_id):
+    if user_id and user_id not in BOT_USERS:
+        BOT_USERS.add(user_id)
+        save_users()
+
+async def is_public_group(chat_id):
+    if chat_id == TARGET_GROUP_ID:
+        return True
+    try:
+        entity = await get_public_group_entity()
+        return tl_utils.get_peer_id(entity) == chat_id
+    except Exception:
+        return False
+
+async def _is_admin_in(chat, user_id):
+    try:
+        perms = await bot.get_permissions(chat, user_id)
+        return bool(perms and (perms.is_admin or perms.is_creator))
+    except Exception:
+        return False
+
+async def is_bot_admin(user_id):
+    if not user_id:
+        return False
+    if user_id == OWNER_ID:
+        return True
+    if await _is_admin_in(LOG_GROUP_ID, user_id):
+        return True
+    try:
+        entity = await get_public_group_entity()
+        if await _is_admin_in(entity, user_id):
+            return True
+    except Exception:
+        pass
+    return await _is_admin_in(TARGET_GROUP_ID, user_id)
 
 # Variabel Emoji Premium
 E_SPARKLE = "<emoji id='5472164874886846699'>✨</emoji>"
@@ -182,7 +276,7 @@ def save_tmo_schedule(data):
 
 TMO_SCHEDULE = load_tmo_schedule()
 
-CLOSE_AUTO_FILE = "tagall_close_days.json"
+CLOSE_AUTO_FILE = os.path.join(DATA_DIR, "tagall_close_days.json")
 DEFAULT_CLOSE_AUTO = {"days": []}
 
 def load_close_auto():
@@ -257,6 +351,7 @@ def get_menu_buttons():
 @bot.on(events.NewMessage(pattern=r'(?i)^/(start)'))
 async def start_command(event):
     if not event.is_private: return
+    register_user(event.sender_id)
     welcome_text = (
         f"{E_BOT} <b>Halo! Selamat datang di Bot Tagall Official</b> {E_SPARKLE}\n\n"
         f"&gt; {E_ARROW} Silakan pilih menu layanan di bawah ini untuk memulai atau mendapatkan informasi lebih lanjut:"
@@ -281,7 +376,8 @@ async def menu_command(event):
         "&gt; <code>/tmooff</code> - Menonaktifkan jadwal TMO\n"
         "&gt; <code>/closeautoset</code> - Melihat/mengatur hari tagall ditutup otomatis\n"
         "&gt; <code>/closeautooff</code> - Menonaktifkan penutupan otomatis\n"
-        "&gt; <code>/tagall</code> - Tagall manual di grup publik dengan pilihan durasi"
+        "&gt; <code>/tagall</code> - Tagall manual di grup publik dengan pilihan durasi (khusus admin)\n"
+        "&gt; <code>/gcast</code> - Broadcast ke semua user yang pernah /start bot (khusus admin)"
     )
     await reply_in_topic(event, commands_text)
 
@@ -950,6 +1046,7 @@ async def clean_delayed(ids):
 @bot.on(events.NewMessage(incoming=True))
 async def handle_public_auto_tagall(event):
     if not event.is_private or event.text.startswith("/"): return
+    register_user(event.sender_id)
     if event.sender_id in add_pt_state: return
     
     urls = re.findall(r'(https?://\S+|t\.me/\S+)', event.text)
@@ -1039,14 +1136,18 @@ async def handle_public_auto_tagall(event):
 
 MANUAL_TAGALL_COOLDOWN = {}
 
-@bot.on(events.NewMessage(pattern=r"(?i)^/tagall$"))
+@bot.on(events.NewMessage(pattern=r"(?i)^/tagall(?:@\w+)?\s*$"))
 async def public_tagall_command(event):
-    if event.is_private or event.chat_id != TARGET_GROUP_ID:
+    if event.is_private:
         return
+    if not await is_public_group(event.chat_id):
+        return await reply_in_topic(event, f"⚠️ Grup ini bukan grup publik yang diatur. ID grup ini: <code>{event.chat_id}</code>")
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
     now = time.time()
     last = MANUAL_TAGALL_COOLDOWN.get(event.sender_id, 0)
     if now - last < 60:
-        return await event.respond("⏳ Tunggu 60 detik sebelum meminta tagall manual lagi.")
+        return await reply_in_topic(event, "⏳ Tunggu 60 detik sebelum meminta tagall manual lagi.")
     MANUAL_TAGALL_COOLDOWN[event.sender_id] = now
     buttons = [
         [Button.inline("3 menit", data=f"mtag_{event.sender_id}_3"),
@@ -1058,10 +1159,10 @@ async def public_tagall_command(event):
          Button.inline("90 menit", data=f"mtag_{event.sender_id}_90")],
         [Button.inline("❌ Batal", data=f"mtag_cancel_{event.sender_id}")]
     ]
-    await event.respond(
+    await reply_in_topic(
+        event,
         "📣 <b>TAGALL MANUAL</b>\n\nPilih waktu penyimpanan pesan tagall. Pesan juga bisa dihapus lebih cepat dengan tombol hapus.",
-        buttons=buttons,
-        parse_mode="html"
+        buttons=buttons
     )
 
 @bot.on(events.CallbackQuery(pattern=r"^mtag_cancel_(\d+)$"))
@@ -1077,8 +1178,10 @@ async def manual_tagall_start(event):
     duration = int(event.pattern_match.group(2))
     if event.sender_id != owner_id:
         return await event.answer("Tombol ini milik peminta tagall.", alert=True)
-    if event.chat_id != TARGET_GROUP_ID:
+    if not await is_public_group(event.chat_id):
         return await event.answer("Fitur ini hanya untuk grup publik.", alert=True)
+    if not await is_bot_admin(event.sender_id):
+        return await event.answer("Khusus admin.", alert=True)
     await event.edit(f"📣 Tagall manual diproses. Pesan akan dihapus dalam {duration} menit.", buttons=None)
     asyncio.create_task(run_manual_tagall(event.chat_id, owner_id, duration))
 
@@ -1119,6 +1222,10 @@ async def run_manual_tagall(chat_id, owner_id, duration):
         await asyncio.sleep(e.seconds + 1)
     except Exception as e:
         print(f"[MANUAL TAGALL] {e}")
+        try:
+            await bot.send_message(chat_id, f"❌ Tagall manual gagal: <code>{html.escape(str(e))}</code>", parse_mode="html")
+        except Exception:
+            pass
 
 @bot.on(events.CallbackQuery(pattern=r"^mtagdel_(\d+)_(\d+)$"))
 async def manual_tagall_delete(event):
@@ -1132,6 +1239,68 @@ async def manual_tagall_delete(event):
         await event.answer("Semua pesan tagall manual dihapus.")
     except Exception:
         await event.answer("Tidak bisa menghapus pesan ini.", alert=True)
+
+
+@bot.on(events.NewMessage(pattern=r"(?is)^/gcast(?:@\w+)?(?:\s+(.+))?$"))
+async def gcast_command(event):
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    reply = await event.get_reply_message()
+    raw = event.pattern_match.group(1)
+    if not reply and not raw:
+        return await reply_in_topic(
+            event,
+            f"{E_BOT} <b>GCAST / BROADCAST</b>\n\n"
+            "&gt; Kirim: <code>/gcast teks pesan</code>\n"
+            "&gt; Atau reply pesan/media lalu ketik <code>/gcast</code>\n"
+            f"&gt; Total penerima: <code>{len(BOT_USERS)}</code> user"
+        )
+    targets = list(BOT_USERS)
+    if not targets:
+        return await reply_in_topic(event, "⚠️ <b>Belum ada user yang pernah memulai bot.</b>")
+    await reply_in_topic(event, f"{E_TIME} <b>Broadcast dimulai ke {len(targets)} user...</b>")
+    asyncio.create_task(run_gcast(event, targets, reply, raw))
+
+async def _gcast_one(uid, reply, raw):
+    if reply:
+        await bot.send_message(uid, reply)
+        return
+    try:
+        await bot.send_message(uid, raw, parse_mode='html', link_preview=False)
+    except (FloodWaitError, UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError):
+        raise
+    except Exception:
+        await bot.send_message(uid, raw, parse_mode=None, link_preview=False)
+
+async def run_gcast(event, targets, reply, raw):
+    sent = failed = 0
+    for uid in targets:
+        try:
+            await _gcast_one(uid, reply, raw)
+            sent += 1
+        except FloodWaitError as e:
+            await asyncio.sleep(e.seconds + 1)
+            try:
+                await _gcast_one(uid, reply, raw)
+                sent += 1
+            except Exception:
+                failed += 1
+        except (UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError):
+            failed += 1
+            BOT_USERS.discard(uid)
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.1)
+    save_users()
+    await reply_in_topic(
+        event,
+        f"{E_SPARKLE} <b>BROADCAST SELESAI</b>\n\n"
+        f"&gt; {E_CARD} <b>TOTAL :</b> <code>{len(targets)}</code>\n"
+        f"&gt; {E_ARROW} <b>TERKIRIM :</b> <code>{sent}</code>\n"
+        f"&gt; ❌ <b>GAGAL :</b> <code>{failed}</code>"
+    )
 
 
 bot.run_until_disconnected()
