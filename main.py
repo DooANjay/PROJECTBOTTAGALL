@@ -59,6 +59,7 @@ bot.edit_message = _edit_message_q
 DATA_DIR = os.environ.get("DATA_DIR", ".")
 os.makedirs(DATA_DIR, exist_ok=True)
 FILE_DB = os.path.join(DATA_DIR, "partners_database.json")
+START_TIME = time.time()
 tagall_queue = asyncio.Queue()
 is_processing = False
 stop_current_tagall = False
@@ -69,6 +70,7 @@ MANUAL_TAGALL_IDS = {}
 MANUAL_TAGALL_COOLDOWN = {}
 
 add_pt_state = {}
+MANUAL_STATE = {"running": 0, "stop": False}
 
 USERS_FILE = os.path.join(DATA_DIR, "bot_users.json")
 
@@ -377,7 +379,9 @@ async def menu_command(event):
         "&gt; <code>/closeautoset</code> - Melihat/mengatur hari tagall ditutup otomatis\n"
         "&gt; <code>/closeautooff</code> - Menonaktifkan penutupan otomatis\n"
         "&gt; <code>/tagall</code> - Tagall manual di grup publik dengan pilihan durasi (khusus admin)\n"
-        "&gt; <code>/gcast</code> - Broadcast ke semua user yang pernah /start bot (khusus admin)"
+        "&gt; <code>/gcast</code> - Broadcast ke semua user yang pernah /start bot (khusus admin)\n"
+        "&gt; <code>/ping</code> - Cek kecepatan respon bot (khusus admin)\n"
+        "&gt; <code>/reload</code> - Muat ulang data bot tanpa restart (khusus admin)"
     )
     await reply_in_topic(event, commands_text)
 
@@ -816,15 +820,65 @@ async def handle_multistep_input(event):
             )
             await reply_in_topic(event, txt_success)
 
-@bot.on(events.NewMessage(pattern=r'(?i)^/end'))
+@bot.on(events.NewMessage(pattern=r'(?i)^/end(?:@\w+)?\s*$'))
 async def end_tagall(event):
-    if not event.is_private and event.chat_id != LOG_GROUP_ID: return
-    if event.sender_id != OWNER_ID and event.chat_id != LOG_GROUP_ID: return
     global stop_current_tagall, is_processing
-    if not is_processing:
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    if not is_processing and MANUAL_STATE["running"] <= 0:
         return await reply_in_topic(event, f"&gt; {E_TIME} Tidak ada proses tagall yang sedang berjalan.")
-    stop_current_tagall = True
+    if is_processing:
+        stop_current_tagall = True
+    if MANUAL_STATE["running"] > 0:
+        MANUAL_STATE["stop"] = True
     await reply_in_topic(event, "&gt; 🛑 Menghentikan proses tagall saat ini...")
+
+@bot.on(events.NewMessage(pattern=r'(?i)^/ping(?:@\w+)?\s*$'))
+async def ping_command(event):
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    t0 = time.time()
+    msg = await reply_in_topic(event, "🏓 Pong...")
+    ms = int((time.time() - t0) * 1000)
+    up = int(time.time() - START_TIME)
+    d, rem = divmod(up, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    await bot.edit_message(
+        event.chat_id, msg.id,
+        f"🏓 <b>PONG!</b>\n\n"
+        f"&gt; {E_TIME} <b>RESPON :</b> <code>{ms} ms</code>\n"
+        f"&gt; {E_CAL} <b>UPTIME :</b> <code>{d}h {h}j {m}m {s}d</code>\n"
+        f"&gt; {E_BOT} <b>ANTREAN :</b> <code>{tagall_queue.qsize()}</code>",
+        parse_mode='html'
+    )
+
+@bot.on(events.NewMessage(pattern=r'(?i)^/reload(?:@\w+)?\s*$'))
+async def reload_command(event):
+    global PARTNERS_DICT, TMO_SCHEDULE, CLOSE_AUTO_SCHEDULE, BOT_USERS
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    try:
+        PARTNERS_DICT = load_partners()
+        TMO_SCHEDULE = load_tmo_schedule()
+        CLOSE_AUTO_SCHEDULE = load_close_auto()
+        BOT_USERS = load_users()
+        await reply_in_topic(
+            event,
+            f"{E_SPARKLE} <b>RELOAD BERHASIL!</b>\n\n"
+            f"&gt; {E_CLOVER} <b>PARTNER :</b> <code>{len(PARTNERS_DICT)}</code>\n"
+            f"&gt; {E_CARD} <b>USER BOT :</b> <code>{len(BOT_USERS)}</code>\n"
+            f"&gt; {E_TIME} <b>TMO :</b> <code>{tmo_days_text(TMO_SCHEDULE['days']) if TMO_SCHEDULE['days'] else 'Nonaktif'}</code>\n"
+            f"&gt; {E_CAL} <b>CLOSE AUTO :</b> <code>{close_auto_days_text(CLOSE_AUTO_SCHEDULE['days'])}</code>"
+        )
+    except Exception as e:
+        await reply_in_topic(event, f"❌ Gagal reload: <code>{html.escape(str(e))}</code>")
 
 @bot.on(events.NewMessage(pattern=r"(?i)^/tmoset(?:\s+(.+))?$"))
 async def tmo_set_command(event):
@@ -973,7 +1027,7 @@ async def process_queue():
                 break
             
             pesan_tagall = (
-                f"{E_SPARKLE} <b>INFO PARTNER ({safe_pt})</b> {E_CLOVER}\n\n"
+                f"{E_SPARKLE} <b> ({safe_pt})</b> {E_CLOVER}\n\n"
                 f"{E_ARROW} {safe_teks}\n\n"
                 + " ".join(chunk)
             )
@@ -1187,6 +1241,9 @@ async def manual_tagall_start(event):
 
 async def run_manual_tagall(chat_id, owner_id, duration):
     message_ids = []
+    if MANUAL_STATE["running"] <= 0:
+        MANUAL_STATE["stop"] = False
+    MANUAL_STATE["running"] += 1
     try:
         members = []
         async for user in bot.iter_participants(chat_id):
@@ -1195,6 +1252,8 @@ async def run_manual_tagall(chat_id, owner_id, duration):
         if not members:
             return
         for idx in range(0, len(members), 10):
+            if MANUAL_STATE["stop"]:
+                break
             chunk = members[idx:idx + 10]
             text = "📣 <b>TAGALL MANUAL</b>\n\n" + " ".join(
                 f'<a href="tg://user?id={uid}">👤</a>' for uid in chunk
@@ -1226,13 +1285,17 @@ async def run_manual_tagall(chat_id, owner_id, duration):
             await bot.send_message(chat_id, f"❌ Tagall manual gagal: <code>{html.escape(str(e))}</code>", parse_mode="html")
         except Exception:
             pass
+    finally:
+        MANUAL_STATE["running"] = max(0, MANUAL_STATE["running"] - 1)
+        if MANUAL_STATE["running"] == 0:
+            MANUAL_STATE["stop"] = False
 
 @bot.on(events.CallbackQuery(pattern=r"^mtagdel_(\d+)_(\d+)$"))
 async def manual_tagall_delete(event):
     owner_id = int(event.pattern_match.group(1))
     first_id = int(event.pattern_match.group(2))
-    if event.sender_id != owner_id:
-        return await event.answer("Tombol hapus ini milik peminta tagall.", alert=True)
+    if event.sender_id != owner_id and not await is_bot_admin(event.sender_id):
+        return await event.answer("Tombol hapus ini khusus admin.", alert=True)
     try:
         ids = MANUAL_TAGALL_IDS.pop(first_id, [first_id])
         await bot.delete_messages(event.chat_id, ids)
