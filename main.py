@@ -1,9 +1,11 @@
-import os, asyncio, time, json, re, random, html
+import os, asyncio, time, json, re, random, html, functools, traceback
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from telethon import TelegramClient, events, Button
 from telethon.errors import FloodWaitError, UserNotParticipantError, UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError
 from telethon import utils as tl_utils
+from telethon.tl.functions.channels import GetParticipantRequest
+from telethon.tl.types import Channel, ChannelParticipantLeft, ChannelParticipantBanned
 
 try:
     API_ID = int(os.environ.get("API_ID"))
@@ -19,7 +21,13 @@ except (TypeError, ValueError):
     print("❌ ERROR: Periksa kembali variabel di Railway!")
     exit(1)
 
-bot = TelegramClient('bot_official_session', API_ID, API_HASH).start(bot_token=BOT_TOKEN)
+bot = TelegramClient(
+    'bot_official_session', API_ID, API_HASH,
+    connection_retries=20,
+    retry_delay=5,
+    auto_reconnect=True,
+    flood_sleep_threshold=120
+).start(bot_token=BOT_TOKEN)
 
 def fix_quote(t):
     if not isinstance(t, str) or "&gt;" not in t:
@@ -56,10 +64,31 @@ async def _edit_message_q(entity, message=None, text=None, *args, **kwargs):
 
 bot.send_message = _send_message_q
 bot.edit_message = _edit_message_q
+
+_orig_on = bot.on
+
+def _on_with_report(event_builder):
+    def decorator(func):
+        @functools.wraps(func)
+        async def wrapper(ev):
+            try:
+                return await func(ev)
+            except events.StopPropagation:
+                raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                await report_error(func.__name__, e)
+        return _orig_on(event_builder)(wrapper)
+    return decorator
+
+bot.on = _on_with_report
 DATA_DIR = os.environ.get("DATA_DIR", ".")
 os.makedirs(DATA_DIR, exist_ok=True)
 FILE_DB = os.path.join(DATA_DIR, "partners_database.json")
 START_TIME = time.time()
+JOIN_CACHE = {}
+JOIN_CACHE_TTL = 600
 tagall_queue = asyncio.Queue()
 is_processing = False
 stop_current_tagall = False
@@ -71,8 +100,11 @@ MANUAL_TAGALL_COOLDOWN = {}
 
 add_pt_state = {}
 MANUAL_STATE = {"running": 0, "stop": False}
+LAST_ERROR = {}
 
 USERS_FILE = os.path.join(DATA_DIR, "bot_users.json")
+HISTORY_FILE = os.path.join(DATA_DIR, "tagall_history.json")
+STATS_FILE = os.path.join(DATA_DIR, "bot_stats.json")
 
 def load_users():
     if os.path.exists(USERS_FILE):
@@ -95,6 +127,73 @@ def register_user(user_id):
     if user_id and user_id not in BOT_USERS:
         BOT_USERS.add(user_id)
         save_users()
+
+def _load_json(path, default):
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return default
+
+def _save_json(path, data):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"[WARN] Gagal simpan {path}: {e}")
+
+HISTORY = _load_json(HISTORY_FILE, [])
+if not isinstance(HISTORY, list):
+    HISTORY = []
+STATS = _load_json(STATS_FILE, {})
+if not isinstance(STATS, dict):
+    STATS = {}
+for _k in ("gcast_runs", "gcast_sent", "gcast_failed"):
+    STATS.setdefault(_k, 0)
+
+def add_history(jenis, user_id, nama, partner, jumlah, status):
+    HISTORY.append({
+        "ts": datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        "jenis": jenis,
+        "user_id": user_id,
+        "nama": str(nama),
+        "partner": str(partner),
+        "jumlah": jumlah,
+        "status": str(status)
+    })
+    del HISTORY[:-500]
+    _save_json(HISTORY_FILE, HISTORY)
+
+async def report_error(where, exc):
+    if isinstance(exc, (ConnectionError, asyncio.CancelledError)):
+        return
+    try:
+        key = f"{where}:{type(exc).__name__}:{str(exc)[:80]}"
+        now = time.time()
+        if now - LAST_ERROR.get(key, 0) < 60:
+            return
+        LAST_ERROR[key] = now
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-700:]
+        print(f"[ERROR] {where}: {tb}")
+        text = (
+            f"🚨 <b>ERROR BOT</b>\n\n"
+            f"&gt; <b>FUNGSI :</b> <code>{html.escape(str(where))}</code>\n"
+            f"&gt; <b>ERROR :</b> <code>{html.escape(type(exc).__name__)}: {html.escape(str(exc)[:300])}</code>\n"
+            f"&gt; <b>WAKTU :</b> {datetime.now(TZ).strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+            f"<pre>{html.escape(tb)}</pre>\n"
+            f'<a href="tg://user?id={OWNER_ID}">👤 Owner</a> mohon dicek.'
+        )
+        await send_to_log(text, link_preview=False)
+    except Exception as e2:
+        print(f"[WARN] Gagal kirim laporan error: {e2}")
+
+def _loop_exception_handler(loop, context):
+    exc = context.get("exception") or Exception(context.get("message", "unknown"))
+    loop.create_task(report_error("asyncio_task", exc))
+
+bot.loop.set_exception_handler(_loop_exception_handler)
 
 async def is_public_group(chat_id):
     if chat_id == TARGET_GROUP_ID:
@@ -193,23 +292,26 @@ async def get_public_join_url():
 async def check_user_joined(user_id):
     if user_id == OWNER_ID:
         return True
+    cached = JOIN_CACHE.get(user_id)
+    if cached and time.time() - cached < JOIN_CACHE_TTL:
+        return True
     try:
         entity = await get_public_group_entity()
-        # Metode 1: Cek langsung keanggotaan via get_permissions
-        try:
+        joined = None
+        if isinstance(entity, Channel):
+            try:
+                res = await bot(GetParticipantRequest(entity, user_id))
+                joined = not isinstance(res.participant, (ChannelParticipantLeft, ChannelParticipantBanned))
+            except UserNotParticipantError:
+                joined = False
+        else:
             perms = await bot.get_permissions(entity, user_id)
-            if perms and not getattr(perms, 'is_banned', False):
-                return True
-        except UserNotParticipantError:
-            return False
-        except Exception:
-            pass
-
-        # Metode 2 (Cadangan): Cek via iter_participants
-        async for member in bot.iter_participants(entity, limit=200):
-            if member.id == user_id:
-                return True
-        return False
+            joined = bool(perms and not getattr(perms, 'is_banned', False))
+        if joined:
+            JOIN_CACHE[user_id] = time.time()
+        else:
+            JOIN_CACHE.pop(user_id, None)
+        return joined
     except Exception as e:
         print(f"[WARN] Gagal cek status join user {user_id}: {e}")
         # Jika bot gagal mengakses info grup karena pembatasan API, loloskan agar tidak stuck
@@ -381,7 +483,9 @@ async def menu_command(event):
         "&gt; <code>/tagall</code> - Tagall manual di grup publik dengan pilihan durasi (khusus admin)\n"
         "&gt; <code>/gcast</code> - Broadcast ke semua user yang pernah /start bot (khusus admin)\n"
         "&gt; <code>/ping</code> - Cek kecepatan respon bot (khusus admin)\n"
-        "&gt; <code>/reload</code> - Muat ulang data bot tanpa restart (khusus admin)"
+        "&gt; <code>/reload</code> - Muat ulang data bot tanpa restart (khusus admin)\n"
+        "&gt; <code>/stats</code> - Statistik bot (khusus admin)\n"
+        "&gt; <code>/riwayat</code> - Riwayat tagall terakhir (khusus admin)"
     )
     await reply_in_topic(event, commands_text)
 
@@ -859,26 +963,83 @@ async def ping_command(event):
 
 @bot.on(events.NewMessage(pattern=r'(?i)^/reload(?:@\w+)?\s*$'))
 async def reload_command(event):
-    global PARTNERS_DICT, TMO_SCHEDULE, CLOSE_AUTO_SCHEDULE, BOT_USERS
+    global PARTNERS_DICT, TMO_SCHEDULE, CLOSE_AUTO_SCHEDULE, BOT_USERS, HISTORY, STATS
     if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
         return
     if not await is_bot_admin(event.sender_id):
         return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
-    try:
-        PARTNERS_DICT = load_partners()
-        TMO_SCHEDULE = load_tmo_schedule()
-        CLOSE_AUTO_SCHEDULE = load_close_auto()
-        BOT_USERS = load_users()
-        await reply_in_topic(
-            event,
-            f"{E_SPARKLE} <b>RELOAD BERHASIL!</b>\n\n"
-            f"&gt; {E_CLOVER} <b>PARTNER :</b> <code>{len(PARTNERS_DICT)}</code>\n"
-            f"&gt; {E_CARD} <b>USER BOT :</b> <code>{len(BOT_USERS)}</code>\n"
-            f"&gt; {E_TIME} <b>TMO :</b> <code>{tmo_days_text(TMO_SCHEDULE['days']) if TMO_SCHEDULE['days'] else 'Nonaktif'}</code>\n"
-            f"&gt; {E_CAL} <b>CLOSE AUTO :</b> <code>{close_auto_days_text(CLOSE_AUTO_SCHEDULE['days'])}</code>"
+    PARTNERS_DICT = load_partners()
+    TMO_SCHEDULE = load_tmo_schedule()
+    CLOSE_AUTO_SCHEDULE = load_close_auto()
+    BOT_USERS = load_users()
+    h = _load_json(HISTORY_FILE, [])
+    HISTORY = h if isinstance(h, list) else []
+    s = _load_json(STATS_FILE, {})
+    if isinstance(s, dict):
+        STATS = s
+        for _k in ("gcast_runs", "gcast_sent", "gcast_failed"):
+            STATS.setdefault(_k, 0)
+    JOIN_CACHE.clear()
+    await reply_in_topic(
+        event,
+        f"{E_SPARKLE} <b>RELOAD BERHASIL!</b>\n\n"
+        f"&gt; {E_CLOVER} <b>PARTNER :</b> <code>{len(PARTNERS_DICT)}</code>\n"
+        f"&gt; {E_CARD} <b>USER BOT :</b> <code>{len(BOT_USERS)}</code>\n"
+        f"&gt; {E_TIME} <b>TMO :</b> <code>{tmo_days_text(TMO_SCHEDULE['days']) if TMO_SCHEDULE['days'] else 'Nonaktif'}</code>\n"
+        f"&gt; {E_CAL} <b>CLOSE AUTO :</b> <code>{close_auto_days_text(CLOSE_AUTO_SCHEDULE['days'])}</code>"
+    )
+
+@bot.on(events.NewMessage(pattern=r'(?i)^/stats(?:@\w+)?\s*$'))
+async def stats_command(event):
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    today = datetime.now(TZ).strftime("%Y-%m-%d")
+    today_items = [x for x in HISTORY if str(x.get("ts", "")).startswith(today)]
+    oto = sum(1 for x in today_items if x.get("jenis") == "otomatis")
+    man = sum(1 for x in today_items if x.get("jenis") == "manual")
+    up = int(time.time() - START_TIME)
+    d, rem = divmod(up, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    active_tmo, tmo_end = tmo_status()
+    tmo_txt = f"Aktif sampai {tmo_end.strftime('%H:%M')} WIB" if active_tmo else "Tidak aktif"
+    close_txt = "Ditutup hari ini" if auto_tagall_closed() else "Dibuka"
+    await reply_in_topic(
+        event,
+        f"{E_SPARKLE} <b>STATISTIK BOT</b>\n\n"
+        f"&gt; {E_CARD} <b>USER BOT :</b> <code>{len(BOT_USERS)}</code>\n"
+        f"&gt; {E_CLOVER} <b>PARTNER :</b> <code>{len(PARTNERS_DICT)}</code>\n"
+        f"&gt; {E_ARROW} <b>TAGALL HARI INI :</b> <code>{len(today_items)}</code> (otomatis {oto}, manual {man})\n"
+        f"&gt; {E_ARROW} <b>TOTAL RIWAYAT :</b> <code>{len(HISTORY)}</code>\n"
+        f"&gt; {E_BOT} <b>GCAST :</b> <code>{STATS.get('gcast_runs', 0)}</code>x, terkirim <code>{STATS.get('gcast_sent', 0)}</code>, gagal <code>{STATS.get('gcast_failed', 0)}</code>\n"
+        f"&gt; {E_TIME} <b>TMO :</b> {tmo_txt}\n"
+        f"&gt; {E_CAL} <b>TAGALL OTOMATIS :</b> {close_txt}\n"
+        f"&gt; {E_BOT} <b>ANTREAN :</b> <code>{tagall_queue.qsize()}</code>\n"
+        f"&gt; {E_CAL} <b>UPTIME :</b> <code>{d}h {h}j {m}m {s}d</code>"
+    )
+
+@bot.on(events.NewMessage(pattern=r'(?i)^/riwayat(?:@\w+)?(?:\s+(\d+))?\s*$'))
+async def riwayat_command(event):
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    n = int(event.pattern_match.group(1) or 10)
+    n = max(1, min(n, 30))
+    items = HISTORY[-n:][::-1]
+    if not items:
+        return await reply_in_topic(event, f"&gt; {E_TIME} Belum ada riwayat tagall.")
+    lines = []
+    for i, x in enumerate(items, start=1):
+        lines.append(
+            f"<b>{i}. {html.escape(str(x.get('partner', '-')).upper())}</b> ({html.escape(str(x.get('jenis', '-')))})\n"
+            f"&gt; {E_BOT} {html.escape(str(x.get('nama', '-')))} (<code>{x.get('user_id', '-')}</code>)\n"
+            f"&gt; {E_CAL} {html.escape(str(x.get('ts', '-')))}\n"
+            f"&gt; {E_CARD} Member: <code>{x.get('jumlah', 0)}</code> - {html.escape(str(x.get('status', '-')))}"
         )
-    except Exception as e:
-        await reply_in_topic(event, f"❌ Gagal reload: <code>{html.escape(str(e))}</code>")
+    await reply_in_topic(event, f"{E_SPARKLE} <b>RIWAYAT TAGALL ({len(items)} TERAKHIR)</b>\n\n" + "\n\n".join(lines))
 
 @bot.on(events.NewMessage(pattern=r"(?i)^/tmoset(?:\s+(.+))?$"))
 async def tmo_set_command(event):
@@ -957,7 +1118,7 @@ async def close_auto_off_command(event):
     save_close_auto(CLOSE_AUTO_SCHEDULE)
     await reply_in_topic(event, "✅ Close tagall otomatis dinonaktifkan.")
 
-async def process_queue():
+async def _process_queue_impl():
     global is_processing, stop_current_tagall
     is_processing = True
     while not tagall_queue.empty():
@@ -1027,7 +1188,7 @@ async def process_queue():
                 break
             
             pesan_tagall = (
-                f"{E_SPARKLE} <b> ({safe_pt})</b> {E_CLOVER}\n\n"
+                f"{E_SPARKLE} <b>INFO PARTNER ({safe_pt})</b> {E_CLOVER}\n\n"
                 f"{E_ARROW} {safe_teks}\n\n"
                 + " ".join(chunk)
             )
@@ -1083,12 +1244,21 @@ async def process_queue():
             )
         except: pass
         
+        add_history("otomatis", pemicu, f"{nama} (@{user})", nama_pt, len(mentions), t_txt)
         tagall_queue.task_done()
         asyncio.create_task(clean_delayed(ids))
         if tmo_interrupted:
             await tagall_queue.put(task)
             await asyncio.sleep(1)
     is_processing = False
+
+async def process_queue():
+    global is_processing
+    try:
+        await _process_queue_impl()
+    except Exception as e:
+        is_processing = False
+        await report_error("process_queue", e)
 
 async def clean_delayed(ids):
     await asyncio.sleep(300)
@@ -1244,6 +1414,7 @@ async def run_manual_tagall(chat_id, owner_id, duration):
     if MANUAL_STATE["running"] <= 0:
         MANUAL_STATE["stop"] = False
     MANUAL_STATE["running"] += 1
+    counted_done = [False]
     try:
         members = []
         async for user in bot.iter_participants(chat_id):
@@ -1261,6 +1432,12 @@ async def run_manual_tagall(chat_id, owner_id, duration):
             msg = await bot.send_message(chat_id, text, parse_mode="html")
             message_ids.append(msg.id)
             await asyncio.sleep(1.5)
+        was_stopped = MANUAL_STATE["stop"]
+        if not counted_done[0]:
+            counted_done[0] = True
+            MANUAL_STATE["running"] = max(0, MANUAL_STATE["running"] - 1)
+            if MANUAL_STATE["running"] == 0:
+                MANUAL_STATE["stop"] = False
         if not message_ids:
             return
         control = await bot.send_message(
@@ -1270,6 +1447,12 @@ async def run_manual_tagall(chat_id, owner_id, duration):
             parse_mode="html"
         )
         message_ids.append(control.id)
+        try:
+            who = await bot.get_entity(owner_id)
+            who_name = (who.first_name or "User") + (f" (@{who.username})" if getattr(who, "username", None) else "")
+        except Exception:
+            who_name = str(owner_id)
+        add_history("manual", owner_id, who_name, "-", len(members), "Dihentikan (/end)" if was_stopped else "Selesai")
         MANUAL_TAGALL_IDS[message_ids[0]] = message_ids[:]
         await asyncio.sleep(duration * 60)
         try:
@@ -1281,14 +1464,17 @@ async def run_manual_tagall(chat_id, owner_id, duration):
         await asyncio.sleep(e.seconds + 1)
     except Exception as e:
         print(f"[MANUAL TAGALL] {e}")
+        await report_error("run_manual_tagall", e)
         try:
             await bot.send_message(chat_id, f"❌ Tagall manual gagal: <code>{html.escape(str(e))}</code>", parse_mode="html")
         except Exception:
             pass
     finally:
-        MANUAL_STATE["running"] = max(0, MANUAL_STATE["running"] - 1)
-        if MANUAL_STATE["running"] == 0:
-            MANUAL_STATE["stop"] = False
+        if not counted_done[0]:
+            counted_done[0] = True
+            MANUAL_STATE["running"] = max(0, MANUAL_STATE["running"] - 1)
+            if MANUAL_STATE["running"] == 0:
+                MANUAL_STATE["stop"] = False
 
 @bot.on(events.CallbackQuery(pattern=r"^mtagdel_(\d+)_(\d+)$"))
 async def manual_tagall_delete(event):
@@ -1338,7 +1524,14 @@ async def _gcast_one(uid, reply, raw):
         await bot.send_message(uid, raw, parse_mode=None, link_preview=False)
 
 async def run_gcast(event, targets, reply, raw):
-    sent = failed = 0
+    try:
+        await _run_gcast_impl(event, targets, reply, raw)
+    except Exception as e:
+        await report_error("run_gcast", e)
+
+async def _run_gcast_impl(event, targets, reply, raw):
+    sent = 0
+    failed_list = []
     for uid in targets:
         try:
             await _gcast_one(uid, reply, raw)
@@ -1348,22 +1541,53 @@ async def run_gcast(event, targets, reply, raw):
             try:
                 await _gcast_one(uid, reply, raw)
                 sent += 1
-            except Exception:
-                failed += 1
-        except (UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError):
-            failed += 1
+            except Exception as e2:
+                failed_list.append((uid, type(e2).__name__))
+        except UserIsBlockedError:
+            failed_list.append((uid, "Memblokir bot"))
             BOT_USERS.discard(uid)
-        except Exception:
-            failed += 1
+        except InputUserDeactivatedError:
+            failed_list.append((uid, "Akun dihapus"))
+            BOT_USERS.discard(uid)
+        except PeerIdInvalidError:
+            failed_list.append((uid, "ID tidak valid"))
+            BOT_USERS.discard(uid)
+        except Exception as e:
+            failed_list.append((uid, type(e).__name__))
         await asyncio.sleep(0.1)
     save_users()
-    await reply_in_topic(
-        event,
+    STATS["gcast_runs"] = STATS.get("gcast_runs", 0) + 1
+    STATS["gcast_sent"] = STATS.get("gcast_sent", 0) + sent
+    STATS["gcast_failed"] = STATS.get("gcast_failed", 0) + len(failed_list)
+    _save_json(STATS_FILE, STATS)
+    failed = len(failed_list)
+    text = (
         f"{E_SPARKLE} <b>BROADCAST SELESAI</b>\n\n"
         f"&gt; {E_CARD} <b>TOTAL :</b> <code>{len(targets)}</code>\n"
         f"&gt; {E_ARROW} <b>TERKIRIM :</b> <code>{sent}</code>\n"
         f"&gt; ❌ <b>GAGAL :</b> <code>{failed}</code>"
     )
+    if failed_list:
+        shown = failed_list[:20]
+        lines = "\n".join(
+            f'&gt; <a href="tg://user?id={u}">{u}</a> - {html.escape(r)}' for u, r in shown
+        )
+        text += f"\n\n<b>USER GAGAL :</b>\n{lines}"
+        if failed > 20:
+            text += f"\n&gt; ... dan {failed - 20} lainnya (lihat file terlampir)"
+    path = None
+    if failed > 20:
+        path = os.path.join(DATA_DIR, "gcast_gagal.txt")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(f"{u} - {r}" for u, r in failed_list))
+        except Exception:
+            path = None
+    try:
+        await reply_in_topic(event, text, file=path)
+    finally:
+        if path and os.path.exists(path):
+            os.remove(path)
 
 
 bot.run_until_disconnected()
