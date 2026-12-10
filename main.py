@@ -21,6 +21,9 @@ except (TypeError, ValueError):
     print("❌ ERROR: Periksa kembali variabel di Railway!")
     exit(1)
 
+LIVE_GROUP_ID = int(os.environ.get("LIVE_GROUP_ID", "0") or 0)
+LIVE_TOPIC_ID = int(os.environ.get("LIVE_TOPIC_ID", "0") or 0)
+
 bot = TelegramClient(
     'bot_official_session', API_ID, API_HASH,
     connection_retries=20,
@@ -217,6 +220,8 @@ async def is_bot_admin(user_id):
     if user_id == OWNER_ID:
         return True
     if await _is_admin_in(LOG_GROUP_ID, user_id):
+        return True
+    if LIVE_GROUP_ID and await _is_admin_in(LIVE_GROUP_ID, user_id):
         return True
     try:
         entity = await get_public_group_entity()
@@ -485,7 +490,8 @@ async def menu_command(event):
         "&gt; <code>/ping</code> - Cek kecepatan respon bot (khusus admin)\n"
         "&gt; <code>/reload</code> - Muat ulang data bot tanpa restart (khusus admin)\n"
         "&gt; <code>/stats</code> - Statistik bot (khusus admin)\n"
-        "&gt; <code>/riwayat</code> - Riwayat tagall terakhir (khusus admin)"
+        "&gt; <code>/riwayat</code> - Riwayat tagall terakhir (khusus admin)\n"
+        "&gt; <code>/live</code> - Live chat ke admin lewat PM bot (balas pesan di grup live untuk membalas user)"
     )
     await reply_in_topic(event, commands_text)
 
@@ -1147,7 +1153,7 @@ async def _process_queue_impl():
             tagall_queue.task_done()
             continue
             
-        w_start = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        w_start = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
         log_start = build_log_start(nama, user, pemicu, w_start, mitra, teks)
         try:
             await send_to_log(log_start, link_preview=False)
@@ -1212,6 +1218,7 @@ async def _process_queue_impl():
                     l_sent = True
                 except: pass
                 
+        w_end = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
         t_txt = "Ditunda karena jadwal TMO" if tmo_interrupted else ("Dihentikan Paksa (/end)" if stop_current_tagall else ("Selesai (Limit 5m)" if w_habis else "Selesai"))
         
         try:
@@ -1223,7 +1230,6 @@ async def _process_queue_impl():
             ids.append(s_msg.id)
         except: pass
         
-        w_end = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_done = build_log_done(nama, mitra, t_txt, w_end, teks)
         try:
             await send_to_log(log_done, link_preview=False)
@@ -1271,6 +1277,7 @@ async def clean_delayed(ids):
 async def handle_public_auto_tagall(event):
     if not event.is_private or event.text.startswith("/"): return
     register_user(event.sender_id)
+    if event.sender_id in LIVE_USERS: return
     if event.sender_id in add_pt_state: return
     
     urls = re.findall(r'(https?://\S+|t\.me/\S+)', event.text)
@@ -1588,6 +1595,100 @@ async def _run_gcast_impl(event, targets, reply, raw):
     finally:
         if path and os.path.exists(path):
             os.remove(path)
+
+
+LIVE_MAP_FILE = os.path.join(DATA_DIR, "live_map.json")
+LIVE_USERS_FILE = os.path.join(DATA_DIR, "live_users.json")
+LIVE_MAP = _load_json(LIVE_MAP_FILE, {})
+if not isinstance(LIVE_MAP, dict):
+    LIVE_MAP = {}
+_lu = _load_json(LIVE_USERS_FILE, [])
+LIVE_USERS = set(int(x) for x in _lu) if isinstance(_lu, list) else set()
+
+def live_save_map():
+    while len(LIVE_MAP) > 3000:
+        LIVE_MAP.pop(next(iter(LIVE_MAP)))
+    _save_json(LIVE_MAP_FILE, LIVE_MAP)
+
+def live_save_users():
+    _save_json(LIVE_USERS_FILE, sorted(LIVE_USERS))
+
+@bot.on(events.NewMessage(pattern=r"(?i)^/live(?:@\w+)?(?:\s+(on|off|stop|selesai))?\s*$"))
+async def live_command(event):
+    if not event.is_private:
+        return
+    if not LIVE_GROUP_ID:
+        return await event.respond("⚠️ <b>Fitur live chat belum diaktifkan oleh owner.</b>", parse_mode='html')
+    arg = (event.pattern_match.group(1) or "").lower()
+    register_user(event.sender_id)
+    if arg in ("off", "stop", "selesai"):
+        LIVE_USERS.discard(event.sender_id)
+        live_save_users()
+        return await event.respond("✅ <b>Live chat diakhiri.</b>", parse_mode='html')
+    LIVE_USERS.add(event.sender_id)
+    live_save_users()
+    await event.respond(
+        f"{E_SPARKLE} <b>LIVE CHAT AKTIF</b>\n\n"
+        f"&gt; {E_ARROW} Kirim laporan atau pesan Anda sekarang, pesan akan diteruskan langsung ke admin.\n"
+        f"&gt; {E_TIME} Balasan admin akan dikirim ke sini oleh bot.\n"
+        f"&gt; {E_CLOVER} Ketik <code>/live off</code> atau tekan tombol di bawah untuk mengakhiri.",
+        buttons=[[Button.inline("❌ Akhiri Live Chat", data="live_off")]],
+        parse_mode='html'
+    )
+
+@bot.on(events.CallbackQuery(pattern=r"^live_off$"))
+async def live_off_callback(event):
+    LIVE_USERS.discard(event.sender_id)
+    live_save_users()
+    await event.edit("✅ <b>Live chat diakhiri.</b>", buttons=None, parse_mode='html')
+
+@bot.on(events.NewMessage(incoming=True))
+async def live_user_message(event):
+    if not event.is_private or event.sender_id not in LIVE_USERS or not LIVE_GROUP_ID:
+        return
+    if event.text and event.text.startswith("/"):
+        return
+    s = await event.get_sender()
+    nama = html.escape(((s.first_name or "") + " " + (s.last_name or "")).strip() or "User")
+    uname = f"@{html.escape(s.username)}" if getattr(s, "username", None) else "tidak ada"
+    waktu = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
+    header = (
+        f"{E_BOT} <b>LIVE CHAT</b>\n\n"
+        f"&gt; {E_CLOVER} <b>NAMA :</b> {nama}\n"
+        f"&gt; {E_CARD} <b>USER :</b> {uname}\n"
+        f"&gt; {E_ARROW} <b>USER ID :</b> <code>{event.sender_id}</code>\n"
+        f"&gt; {E_CAL} <b>WAKTU :</b> {waktu}\n\n"
+        f'<a href="tg://user?id={event.sender_id}">Buka profil</a> - balas (reply) pesan ini untuk menjawab.'
+    )
+    topic = LIVE_TOPIC_ID if LIVE_TOPIC_ID > 0 else None
+    h = await bot.send_message(LIVE_GROUP_ID, header, parse_mode='html', link_preview=False, reply_to=topic)
+    c = await bot.send_message(LIVE_GROUP_ID, event.message, reply_to=h.id)
+    LIVE_MAP[str(h.id)] = event.sender_id
+    LIVE_MAP[str(c.id)] = event.sender_id
+    live_save_map()
+
+@bot.on(events.NewMessage(incoming=True))
+async def live_admin_reply(event):
+    if not LIVE_GROUP_ID or event.chat_id != LIVE_GROUP_ID or event.is_private:
+        return
+    if not event.is_reply:
+        return
+    if event.text and event.text.startswith("/"):
+        return
+    uid = LIVE_MAP.get(str(event.reply_to_msg_id))
+    if not uid:
+        return
+    if not await is_bot_admin(event.sender_id):
+        return
+    try:
+        await bot.send_message(uid, event.message)
+        LIVE_MAP[str(event.id)] = uid
+        live_save_map()
+        await reply_in_topic(event, "✅ Terkirim ke user.")
+    except (UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError):
+        LIVE_USERS.discard(uid)
+        live_save_users()
+        await reply_in_topic(event, "❌ Gagal: user memblokir bot atau akunnya tidak aktif.")
 
 
 bot.run_until_disconnected()
