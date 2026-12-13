@@ -1,9 +1,201 @@
+No teammates to show
+Create your first teammate
+Persistent agents that work for you.
+
+
+No projects
+
+
+
+bot_tagall_synchash
+Text
+Saya menambahkan dua cara untuk memulihkan hash user lama ke file bot, jadi Anda tidak perlu menunggu mereka mengirim pesan satu per satu. Sintaks file lolos pengecekan, tetapi belum saya jalankan di Telegram.
+
+Cara 1: /synchash (cepat)
+Perintah ini khusus admin. Bot membaca daftar anggota grup publik, mengambil access hash tiap anggota, dan menyimpannya. Karena user wajib join grup publik sebelum memakai bot, sebagian besar user lama akan terjangkau. Hasilnya menampilkan jumlah anggota terbaca, user bot yang berhasil dipulihkan, dan sisa user yang masih tanpa hash.
+
+Syaratnya bot harus admin di grup publik. Untuk grup yang sangat besar, Telegram membatasi daftar anggota yang bisa dibaca bot, jadi sebagian anggota bisa belum terbaca. Kalau begitu, jalankan lagi nanti atau andalkan cara 2.
+
+Cara 2: tangkap otomatis
+Setiap kali seorang user mengirim pesan di grup publik, bot diam-diam menyimpan hash-nya. Kalau Privacy Mode bot masih aktif, bot hanya melihat perintah dan balasan ke bot, jadi pastikan Privacy Mode sudah dimatikan di BotFather. Hash juga tersimpan saat user menekan /start, mengirim pesan di PM, atau memakai /live.
+
+Urutan yang disarankan
+Deploy file baru ini dan pastikan DATA_DIR (Volume) aktif, supaya bot_user_hashes.json tidak hilang saat redeploy.
+
+Jalankan /synchash satu kali.
+
+Jalankan /gcast lagi, lalu cek /typeeror kalau masih ada yang gagal.
+
+User yang tidak ada di grup publik dan tidak pernah mengirim pesan lagi tidak bisa dijangkau. Mereka akan terus tercatat gagal sampai berinteraksi lagi dengan bot.
+
+File: bot_tagall_synchash.txt
+
+yang disimpan adalah orang yang pernah /start atau pernah melakukan interaksi ke pm bot
+
+
+
+bot_tagall_pmuser
+Text
+
+bot_tagall_pmuser
+Text
+Ya, benar. Daftar penerima /gcast hanya berisi orang yang pernah /start atau berinteraksi dengan bot di PM. Orang yang hanya ada di grup publik tidak ikut masuk daftar.
+
+Yang dicatat sebagai penerima gcast
+user yang menekan /start;
+
+user yang mengirim pesan apa pun di PM bot, termasuk media dan semua perintah seperti /menu, /live, atau /tagall;
+
+user yang menekan tombol inline di PM bot.
+
+Dua cara terakhir baru ada di file ini. Sebelumnya, perintah selain /start dan /live serta tombol belum dihitung. Saya menambahkannya supaya aturannya sama dengan yang Anda maksud.
+
+Yang hanya disimpan hash-nya
+/synchash dan penangkap otomatis di grup publik hanya menyimpan access hash. Keduanya tidak menambah orang ke daftar penerima. Hash dipakai agar bot bisa mengirim pesan ke user yang sudah ada di daftar. Orang yang belum pernah membuka PM bot juga tidak bisa dikirimi pesan, karena Telegram melarang bot memulai percakapan.
+
+File: bot_tagall_pmuser.txt
+
+jika saya melakukan backup data orang yang pernah pm apakah masuk atau hilang??
+
+Data orang yang pernah PM tidak ikut di /backup. Perintah /backup hanya mengirim satu file, partners_database.json (data partner), dan /restore hanya memulihkan file itu.
+
+Yang tidak masuk backup
+bot_users.json, daftar penerima /gcast.
+
+bot_user_hashes.json, access hash tiap user.
+
+tagall_history.json dan bot_stats.json, untuk /riwayat dan /stats.
+
+tmo_schedule.json dan tagall_close_days.json.
+
+live_map.json dan live_users.json.
+
+Kalau tidak memakai Volume
+Daftar user PM bisa hilang saat redeploy, dan /backup tidak bisa memulihkannya. Dengan DATA_DIR ke Volume Railway, file-file itu tetap ada, tetapi tetap tidak ikut /backup. Kalau Volume terhapus atau Anda pindah project, daftar user hilang.
+
+Saya bisa memperluas /backup agar mengirim satu file ZIP berisi semua data di atas, dan /restore memulihkannya sekaligus. File lama berisi partner saja tetap bisa dipakai. Mau saya buatkan?
+
+oke perluas terus ajari saya cara memakai volume/menyalakan volume di railways
+
+
+
+bot_tagall_backup_zip
+Text
+/backup dan /restore sudah diperluas di file baru, dan langkah memakai Volume Railway ada di bawah. Sintaks file lolos pengecekan, tetapi belum saya jalankan di Telegram.
+
+Backup dan restore lengkap
+/backup: mengirim satu file ZIP berisi semua data yang ada: partner, user PM bot, access hash, riwayat, statistik, jadwal TMO dan close, serta data live chat. Perintah ini tetap untuk owner atau grup log, seperti sebelumnya.
+
+/restore: balas file ZIP dengan /restore, maka semua data dipulihkan dan langsung dimuat ulang tanpa restart. Hanya file bernama dikenal yang diambil, jadi ZIP asing tidak bisa menimpa file lain.
+
+File lama: backup .json berisi partner dari versi sebelumnya masih bisa direstore.
+
+Keamanan: ZIP berisi data user dan access hash, jadi jangan dibagikan ke sembarang orang. Token bot tidak ikut di dalamnya.
+
+Cara menyalakan Volume di Railway
+Buka project Anda di Railway. Klik kanan area kosong di canvas (atau tekan ⌘K untuk Command Palette), lalu pilih untuk membuat Volume.
+
+Saat diminta, pilih service bot sebagai tujuan sambungan Volume.
+
+Isi mount path dengan /data. Folder itu akan bisa dibaca dan ditulis oleh bot.
+
+Buka service bot, tab Variables, tambahkan DATA_DIR dengan nilai /data. Nilainya harus sama persis dengan mount path.
+
+Redeploy service.
+
+Volume hanya terpasang saat container berjalan, bukan saat build. Railway juga menyediakan variabel RAILWAY_VOLUME_MOUNT_PATH otomatis, tetapi bot tidak membacanya, jadi DATA_DIR tetap perlu diisi sendiri.
+
+Urutan aman
+Sebelum menyalakan Volume, jalankan /backup di bot lama.
+
+Buat Volume dan isi DATA_DIR, lalu deploy file baru ini.
+
+Balas ZIP backup dengan /restore untuk memindahkan data ke Volume.
+
+Jalankan /stats untuk memastikan jumlah partner dan user sesuai. Setelah itu redeploy sekali lagi dan cek ulang, untuk memastikan data bertahan.
+
+Kalau backup terakhir hanya berformat .json dari versi lama, /restore hanya memulihkan partner. Daftar user PM harus terkumpul lagi dari interaksi baru atau lewat /synchash.
+
+File: bot_tagall_backup_zip.txt
+
+itu teks code di github?
+
+Bukan, file txt itu belum ada di GitHub. Saya membuatnya langsung dari sini dan hanya Anda yang menerimanya. Kalau Anda mau menjalankannya di Railway, Anda perlu memasukkannya ke repository sendiri.
+
+Cara memakainya
+Ubah nama file bot_tagall_backup_zip.txt menjadi main.py atau nama file bot Anda yang sekarang.
+
+Taruh di repository GitHub yang terhubung ke Railway, menggantikan file lama.
+
+Pastikan ada requirements.txt berisi telethon>=1.36 di folder yang sama.
+
+Commit dan push. Railway akan deploy otomatis kalau repo sudah terhubung.
+
+Kalau bot Anda sekarang di-deploy lewat cara lain, misalnya upload langsung, sesuaikan dengan cara itu.
+
+Yang tidak boleh masuk GitHub
+Token dan kunci: BOT_TOKEN, API_HASH, dan sejenisnya. Simpan hanya di tab Variables Railway.
+
+File sesi (*.session).
+
+File data (*.json, *.zip), karena berisi data user dan access hash.
+
+Buat file .gitignore berisi:
+
+text
+*.session
+*.session-journal
+*.json
+*.zip
+Kalau repo Anda berstatus publik, pertimbangkan menjadikannya privat, karena kode bot ini memuat ID emoji premium dan logika internal Anda.
+
+cara bikin file gitignore di github
+
+
+Cara termudah adalah lewat situs GitHub, tanpa terminal. Anda tidak perlu menginstal apa pun.
+
+Lewat situs GitHub
+Buka repository bot Anda di github.com.
+
+Di atas daftar file, klik Add file, lalu pilih Create new file.
+
+Di kolom nama file, ketik .gitignore. Awalannya titik dan namanya harus persis begitu. Posisinya harus di folder utama repository, bukan di dalam subfolder.
+
+Di kolom isi, tempel:
+
+text
+*.session
+*.session-journal
+*.json
+*.zip
+Klik Commit changes, lalu Commit changes lagi di jendela yang muncul.
+
+Lewat terminal (opsional)
+Kalau Anda bekerja dari terminal di folder repo, buat file dengan perintah touch .gitignore. Setelah itu isi file dengan baris di atas, lalu commit dan push.
+
+Hal yang perlu diperhatikan
+.gitignore hanya mencegah file baru ikut ter-commit. Kalau *.session atau file .json sudah pernah ter-commit sebelumnya, Git tetap melacaknya sampai Anda berhenti melacaknya dengan git rm --cached NAMAFILE. Kalau token atau hash pernah masuk ke GitHub, anggap itu bocor. Buat ulang token lewat BotFather dan hapus file sensitifnya dari repo.
+
+Aturan *.json di atas juga mengabaikan file JSON lain yang ingin Anda simpan di repo. Kalau repo Anda tidak punya file JSON penting, aturan ini aman.
+
+Build a custom .gitignore template generator checklist for Node.js, Python, Java, and Docker — syntax rules and common ignore patterns
+Computer
+Web-interface vs terminal .gitignore setup guide for GitHub — step-by-step instructions for adding ignore rules without command line
+Computer
+bagaimana cara menghapus file yang telanjur ter-commit
+contoh isi gitignore untuk bot python telegram
+apa itu git rm --cached dan cara pakainya
+
+⠹
+
+
 import os, asyncio, time, json, re, random, html, functools, traceback
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from telethon import TelegramClient, events, Button
 from telethon.errors import FloodWaitError, UserNotParticipantError, UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError
 from telethon import utils as tl_utils
+from telethon.tl.types import InputPeerUser
 from telethon.tl.functions.channels import GetParticipantRequest
 from telethon.tl.types import Channel, ChannelParticipantLeft, ChannelParticipantBanned
 
@@ -130,6 +322,38 @@ def register_user(user_id):
     if user_id and user_id not in BOT_USERS:
         BOT_USERS.add(user_id)
         save_users()
+
+HASH_FILE = os.path.join(DATA_DIR, "bot_user_hashes.json")
+USER_HASH = {}
+try:
+    if os.path.exists(HASH_FILE):
+        with open(HASH_FILE, "r", encoding="utf-8") as _f:
+            USER_HASH = {int(k): int(v) for k, v in json.load(_f).items()}
+except Exception:
+    USER_HASH = {}
+
+def save_hashes():
+    try:
+        with open(HASH_FILE, "w", encoding="utf-8") as f:
+            json.dump({str(k): v for k, v in USER_HASH.items()}, f)
+    except Exception as e:
+        print(f"[WARN] Gagal simpan hash user: {e}")
+
+async def remember_user(event):
+    uid = event.sender_id
+    register_user(uid)
+    try:
+        inp = await event.get_input_sender()
+        h = getattr(inp, "access_hash", None)
+        if h and USER_HASH.get(uid) != h:
+            USER_HASH[uid] = h
+            save_hashes()
+    except Exception:
+        pass
+
+def gcast_target(uid):
+    h = USER_HASH.get(uid)
+    return InputPeerUser(uid, h) if h else uid
 
 def _load_json(path, default):
     if os.path.exists(path):
@@ -452,15 +676,15 @@ print("⚡ Bot Siap!")
 
 def get_menu_buttons():
     return [
-        [Button.inline("🚀 Mulai Tagall", data="menu_tagall")],
-        [Button.inline("🤝 Minta PT-an (Partner)", data="menu_mitra")],
-        [Button.inline("ℹ️ Info Lainnya", data="menu_info")]
+        [Button.inline("🚀 Tagall", data="menu_tagall"),
+         Button.inline("🤝 PT-an", data="menu_mitra"),
+         Button.inline("ℹ️ Info", data="menu_info")]
     ]
 
 @bot.on(events.NewMessage(pattern=r'(?i)^/(start)'))
 async def start_command(event):
     if not event.is_private: return
-    register_user(event.sender_id)
+    await remember_user(event)
     welcome_text = (
         f"{E_BOT} <b>Halo! Selamat datang di Bot Tagall Official</b> {E_SPARKLE}\n\n"
         f"&gt; {E_ARROW} Silakan pilih menu layanan di bawah ini untuk memulai atau mendapatkan informasi lebih lanjut:"
@@ -491,59 +715,134 @@ async def menu_command(event):
         "&gt; <code>/reload</code> - Muat ulang data bot tanpa restart (khusus admin)\n"
         "&gt; <code>/stats</code> - Statistik bot (khusus admin)\n"
         "&gt; <code>/riwayat</code> - Riwayat tagall terakhir (khusus admin)\n"
+        "&gt; <code>/synchash</code> - Pulihkan access hash user dari anggota grup publik (khusus admin)\n"
+        "&gt; <code>/typeeror</code> - Lihat penyebab error gcast terakhir (khusus admin)\n"
         "&gt; <code>/live</code> - Live chat ke admin lewat PM bot (balas pesan di grup live untuk membalas user)"
     )
     await reply_in_topic(event, commands_text)
 
-# FITUR BACKUP DATABASE
+# FITUR BACKUP DATABASE (SEMUA DATA)
+BACKUP_FILES = [
+    "partners_database.json", "bot_users.json", "bot_user_hashes.json",
+    "tagall_history.json", "bot_stats.json", "tmo_schedule.json",
+    "tagall_close_days.json", "live_map.json", "live_users.json", "gcast_errors.json"
+]
+
+def reload_all_data():
+    global PARTNERS_DICT, TMO_SCHEDULE, CLOSE_AUTO_SCHEDULE, BOT_USERS, HISTORY, STATS
+    PARTNERS_DICT = load_partners()
+    TMO_SCHEDULE = load_tmo_schedule()
+    CLOSE_AUTO_SCHEDULE = load_close_auto()
+    BOT_USERS = load_users()
+    h = _load_json(HISTORY_FILE, [])
+    HISTORY = h if isinstance(h, list) else []
+    s = _load_json(STATS_FILE, {})
+    STATS = s if isinstance(s, dict) else {}
+    for _k in ("gcast_runs", "gcast_sent", "gcast_failed"):
+        STATS.setdefault(_k, 0)
+    USER_HASH.clear()
+    try:
+        USER_HASH.update({int(k): int(v) for k, v in _load_json(HASH_FILE, {}).items()})
+    except Exception:
+        pass
+    LIVE_MAP.clear()
+    lm = _load_json(LIVE_MAP_FILE, {})
+    if isinstance(lm, dict):
+        LIVE_MAP.update(lm)
+    LIVE_USERS.clear()
+    lu = _load_json(LIVE_USERS_FILE, [])
+    if isinstance(lu, list):
+        LIVE_USERS.update(int(x) for x in lu)
+    JOIN_CACHE.clear()
+
 @bot.on(events.NewMessage(pattern=r'(?i)^/backup'))
 async def backup_command(event):
+    import zipfile
     if not event.is_private and event.chat_id != LOG_GROUP_ID: return
     if event.sender_id != OWNER_ID and event.chat_id != LOG_GROUP_ID: return
-    
-    if not os.path.exists(FILE_DB) or os.path.getsize(FILE_DB) == 0:
+
+    existing = [n for n in BACKUP_FILES if os.path.exists(os.path.join(DATA_DIR, n)) and os.path.getsize(os.path.join(DATA_DIR, n)) > 0]
+    if not existing:
         return await reply_in_topic(event, "⚠️ <b>Database kosong atau tidak ditemukan!</b>")
-    
+
+    stamp = datetime.now(TZ).strftime("%Y%m%d_%H%M")
+    zip_path = os.path.join(DATA_DIR, f"backup_bot_{stamp}.zip")
     try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+            for n in existing:
+                z.write(os.path.join(DATA_DIR, n), arcname=n)
         await reply_in_topic(
             event,
-            f"{E_CARD} <b>BACKUP DATABASE BOT</b>\n\n&gt; {E_CAL} Berikut adalah file cadangan setelan data partner terbaru:",
-            file=FILE_DB
+            f"{E_CARD} <b>BACKUP DATABASE BOT</b>\n\n"
+            f"&gt; {E_CAL} Backup lengkap ({len(existing)} file): partner, user PM, hash user, riwayat, statistik, jadwal, dan data live chat.\n"
+            f"&gt; {E_ARROW} Pulihkan dengan reply file ini memakai <code>/restore</code>.\n"
+            f"&gt; {E_TIME} File ini berisi data user, simpan dengan aman.",
+            file=zip_path
         )
     except Exception as e:
         await reply_in_topic(event, f"❌ Gagal mengirim file backup: <code>{html.escape(str(e))}</code>")
+    finally:
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
 
-# FITUR RESTORE DATABASE
+# FITUR RESTORE DATABASE (ZIP LENGKAP ATAU JSON PARTNER LAMA)
 @bot.on(events.NewMessage(pattern=r'(?i)^/restore'))
 async def restore_command(event):
+    import zipfile
     global PARTNERS_DICT
     if not event.is_private and event.chat_id != LOG_GROUP_ID: return
     if event.sender_id != OWNER_ID and event.chat_id != LOG_GROUP_ID: return
-    
+
     reply = await event.get_reply_message()
     if not reply or not reply.file:
-        return await reply_in_topic(event, "⚠️ <b>Mohon reply (balas) file dokumen backup <code>.json</code></b> yang ingin direstore menggunakan perintah <code>/restore</code>.")
-    
-    if not reply.file.name or not reply.file.name.endswith('.json'):
-        return await reply_in_topic(event, "⚠️ File yang direply bukan format <code>.json</code> yang valid!")
-    
-    download_path = "temp_restore.json"
+        return await reply_in_topic(event, "⚠️ <b>Mohon reply (balas) file backup <code>.zip</code> atau <code>.json</code></b> yang ingin direstore menggunakan perintah <code>/restore</code>.")
+
+    fname = (reply.file.name or "").lower()
+    if not (fname.endswith('.zip') or fname.endswith('.json')):
+        return await reply_in_topic(event, "⚠️ File yang direply harus berformat <code>.zip</code> atau <code>.json</code>!")
+
+    download_path = os.path.join(DATA_DIR, "temp_restore" + (".zip" if fname.endswith('.zip') else ".json"))
     try:
         await reply.download_media(file=download_path)
-        
+
+        if fname.endswith('.zip'):
+            restored = []
+            with zipfile.ZipFile(download_path) as z:
+                for n in z.namelist():
+                    base = os.path.basename(n)
+                    if base != n or base not in BACKUP_FILES:
+                        continue
+                    raw = z.read(n)
+                    json.loads(raw.decode("utf-8"))
+                    with open(os.path.join(DATA_DIR, base), "wb") as f:
+                        f.write(raw)
+                    restored.append(base)
+            if not restored:
+                os.remove(download_path)
+                return await reply_in_topic(event, "⚠️ Tidak ada file data yang valid di dalam ZIP tersebut.")
+            reload_all_data()
+            os.remove(download_path)
+            return await reply_in_topic(
+                event,
+                f"{E_SPARKLE} <b>RESTORE DATABASE BERHASIL!</b>\n\n"
+                f"&gt; {E_CLOVER} Partner: <code>{len(PARTNERS_DICT)}</code> data\n"
+                f"&gt; {E_CARD} User PM bot: <code>{len(BOT_USERS)}</code> user\n"
+                f"&gt; {E_ARROW} File dipulihkan: <code>{', '.join(restored)}</code>"
+            )
+
         with open(download_path, "r", encoding="utf-8") as f:
             new_data = json.load(f)
-            
+
         if not isinstance(new_data, dict):
             if os.path.exists(download_path): os.remove(download_path)
             return await reply_in_topic(event, "⚠️ Format struktur data dalam file JSON tidak valid.")
-            
+
         with open(FILE_DB, "w", encoding="utf-8") as f:
             json.dump(new_data, f, indent=4)
-            
+
         PARTNERS_DICT = load_partners()
         if os.path.exists(download_path): os.remove(download_path)
-        
+
         await reply_in_topic(
             event,
             f"{E_SPARKLE} <b>RESTORE DATABASE BERHASIL!</b>\n\n"
@@ -660,8 +959,8 @@ def build_partner_page(page=1):
         nav_row.append(Button.inline("▶️", data="pt_page_noop"))
         
     buttons.append(nav_row)
-    buttons.append([Button.inline("➕ Tambah PT Baru", data="pt_add_start")])
-    buttons.append([Button.inline("🔴 Tutup Panel", data="panel_close")])
+    buttons.append([Button.inline("➕ Tambah PT", data="pt_add_start"),
+                    Button.inline("🔴 Tutup", data="panel_close")])
     
     return txt, buttons
 
@@ -712,11 +1011,15 @@ async def callback_manage_partner(event):
             f"&gt; 👮 <b>PJ 2 :</b> {html.escape(str(pd.get('pj2', '-')))}"
         )
         buttons = [
-            [Button.inline("👆 Edit Nama GC", data=f"pt_edit_nama_{idx}"), Button.inline("👆 Edit Link GC", data=f"pt_edit_link_{idx}")],
-            [Button.inline("👆 Edit Bot", data=f"pt_edit_bot_{idx}"), Button.inline("👆 Edit CH", data=f"pt_edit_ch_{idx}")],
-            [Button.inline("👆 Edit PJ 1", data=f"pt_edit_pj1_{idx}"), Button.inline("👆 Edit PJ 2", data=f"pt_edit_pj2_{idx}")],
-            [Button.inline("🔴 Hapus Partner", data=f"pt_delconf_{idx}"), Button.inline("❌ Kembali", data="pt_back_list")],
-            [Button.inline("🔴 Tutup Panel", data="panel_close")]
+            [Button.inline("✏️ Nama", data=f"pt_edit_nama_{idx}"),
+             Button.inline("✏️ Link", data=f"pt_edit_link_{idx}"),
+             Button.inline("✏️ Bot", data=f"pt_edit_bot_{idx}")],
+            [Button.inline("✏️ CH", data=f"pt_edit_ch_{idx}"),
+             Button.inline("✏️ PJ 1", data=f"pt_edit_pj1_{idx}"),
+             Button.inline("✏️ PJ 2", data=f"pt_edit_pj2_{idx}")],
+            [Button.inline("🗑 Hapus", data=f"pt_delconf_{idx}"),
+             Button.inline("◀️ Kembali", data="pt_back_list"),
+             Button.inline("🔴 Tutup", data="panel_close")]
         ]
         await event.edit(txt, buttons=buttons, link_preview=False, parse_mode='html')
 
@@ -743,8 +1046,8 @@ async def callback_delconf_partner(event):
             f"&gt; Apakah Anda yakin ingin menghapus partner '<b>{html.escape(str(n).upper())}</b>' dari database secara permanen?"
         )
         buttons = [
-            [Button.inline("✅ Ya, Hapus", data=f"pt_delfinal_{idx}")],
-            [Button.inline("❌ Batalkan", data=f"pt_manage_{idx}")]
+            [Button.inline("✅ Ya, Hapus", data=f"pt_delfinal_{idx}"),
+             Button.inline("❌ Batalkan", data=f"pt_manage_{idx}")]
         ]
         await event.edit(txt, buttons=buttons, parse_mode='html')
 
@@ -1276,7 +1579,7 @@ async def clean_delayed(ids):
 @bot.on(events.NewMessage(incoming=True))
 async def handle_public_auto_tagall(event):
     if not event.is_private or event.text.startswith("/"): return
-    register_user(event.sender_id)
+    await remember_user(event)
     if event.sender_id in LIVE_USERS: return
     if event.sender_id in add_pt_state: return
     
@@ -1381,14 +1684,14 @@ async def public_tagall_command(event):
         return await reply_in_topic(event, "⏳ Tunggu 60 detik sebelum meminta tagall manual lagi.")
     MANUAL_TAGALL_COOLDOWN[event.sender_id] = now
     buttons = [
-        [Button.inline("3 menit", data=f"mtag_{event.sender_id}_3"),
-         Button.inline("5 menit", data=f"mtag_{event.sender_id}_5"),
-         Button.inline("10 menit", data=f"mtag_{event.sender_id}_10")],
-        [Button.inline("15 menit", data=f"mtag_{event.sender_id}_15"),
-         Button.inline("30 menit", data=f"mtag_{event.sender_id}_30")],
-        [Button.inline("60 menit", data=f"mtag_{event.sender_id}_60"),
-         Button.inline("90 menit", data=f"mtag_{event.sender_id}_90")],
-        [Button.inline("❌ Batal", data=f"mtag_cancel_{event.sender_id}")]
+        [Button.inline("3m", data=f"mtag_{event.sender_id}_3"),
+         Button.inline("5m", data=f"mtag_{event.sender_id}_5"),
+         Button.inline("10m", data=f"mtag_{event.sender_id}_10"),
+         Button.inline("15m", data=f"mtag_{event.sender_id}_15")],
+        [Button.inline("30m", data=f"mtag_{event.sender_id}_30"),
+         Button.inline("60m", data=f"mtag_{event.sender_id}_60"),
+         Button.inline("90m", data=f"mtag_{event.sender_id}_90"),
+         Button.inline("❌", data=f"mtag_cancel_{event.sender_id}")]
     ]
     await reply_in_topic(
         event,
@@ -1519,16 +1822,22 @@ async def gcast_command(event):
     await reply_in_topic(event, f"{E_TIME} <b>Broadcast dimulai ke {len(targets)} user...</b>")
     asyncio.create_task(run_gcast(event, targets, reply, raw))
 
+GCAST_ERR_FILE = os.path.join(DATA_DIR, "gcast_errors.json")
+GCAST_ERR = _load_json(GCAST_ERR_FILE, {})
+if not isinstance(GCAST_ERR, dict):
+    GCAST_ERR = {}
+
 async def _gcast_one(uid, reply, raw):
+    target = gcast_target(uid)
     if reply:
-        await bot.send_message(uid, reply)
+        await bot.send_message(target, reply)
         return
     try:
-        await bot.send_message(uid, raw, parse_mode='html', link_preview=False)
-    except (FloodWaitError, UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError):
+        await bot.send_message(target, raw, parse_mode='html', link_preview=False)
+    except (FloodWaitError, UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError, ValueError):
         raise
     except Exception:
-        await bot.send_message(uid, raw, parse_mode=None, link_preview=False)
+        await bot.send_message(target, raw, parse_mode=None, link_preview=False)
 
 async def run_gcast(event, targets, reply, raw):
     try:
@@ -1536,9 +1845,28 @@ async def run_gcast(event, targets, reply, raw):
     except Exception as e:
         await report_error("run_gcast", e)
 
+def _err_label(e):
+    if isinstance(e, UserIsBlockedError):
+        return "Memblokir bot"
+    if isinstance(e, InputUserDeactivatedError):
+        return "Akun dihapus"
+    if isinstance(e, PeerIdInvalidError):
+        return "ID tidak valid"
+    if isinstance(e, ValueError):
+        return "Entity user tidak ditemukan (belum ada access hash)"
+    return type(e).__name__
+
 async def _run_gcast_impl(event, targets, reply, raw):
     sent = 0
     failed_list = []
+    errors = {}
+    def note(uid, e):
+        label = _err_label(e)
+        failed_list.append((uid, label))
+        d = errors.setdefault(label, {"type": type(e).__name__, "msg": str(e)[:200], "count": 0, "sample": []})
+        d["count"] += 1
+        if len(d["sample"]) < 5:
+            d["sample"].append(uid)
     for uid in targets:
         try:
             await _gcast_one(uid, reply, raw)
@@ -1549,24 +1877,24 @@ async def _run_gcast_impl(event, targets, reply, raw):
                 await _gcast_one(uid, reply, raw)
                 sent += 1
             except Exception as e2:
-                failed_list.append((uid, type(e2).__name__))
-        except UserIsBlockedError:
-            failed_list.append((uid, "Memblokir bot"))
-            BOT_USERS.discard(uid)
-        except InputUserDeactivatedError:
-            failed_list.append((uid, "Akun dihapus"))
-            BOT_USERS.discard(uid)
-        except PeerIdInvalidError:
-            failed_list.append((uid, "ID tidak valid"))
+                note(uid, e2)
+        except (UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError) as e:
+            note(uid, e)
             BOT_USERS.discard(uid)
         except Exception as e:
-            failed_list.append((uid, type(e).__name__))
+            note(uid, e)
         await asyncio.sleep(0.1)
     save_users()
     STATS["gcast_runs"] = STATS.get("gcast_runs", 0) + 1
     STATS["gcast_sent"] = STATS.get("gcast_sent", 0) + sent
     STATS["gcast_failed"] = STATS.get("gcast_failed", 0) + len(failed_list)
     _save_json(STATS_FILE, STATS)
+    GCAST_ERR.clear()
+    GCAST_ERR.update({
+        "ts": datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        "total": len(targets), "sent": sent, "failed": len(failed_list), "errors": errors
+    })
+    _save_json(GCAST_ERR_FILE, GCAST_ERR)
     failed = len(failed_list)
     text = (
         f"{E_SPARKLE} <b>BROADCAST SELESAI</b>\n\n"
@@ -1582,6 +1910,7 @@ async def _run_gcast_impl(event, targets, reply, raw):
         text += f"\n\n<b>USER GAGAL :</b>\n{lines}"
         if failed > 20:
             text += f"\n&gt; ... dan {failed - 20} lainnya (lihat file terlampir)"
+        text += "\n\nKetik <code>/typeeror</code> untuk melihat detail penyebab."
     path = None
     if failed > 20:
         path = os.path.join(DATA_DIR, "gcast_gagal.txt")
@@ -1596,6 +1925,30 @@ async def _run_gcast_impl(event, targets, reply, raw):
         if path and os.path.exists(path):
             os.remove(path)
 
+@bot.on(events.NewMessage(pattern=r"(?i)^/typeeror(?:@\w+)?\s*$"))
+async def typeerror_command(event):
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    if not GCAST_ERR or not GCAST_ERR.get("errors"):
+        return await reply_in_topic(event, f"&gt; {E_TIME} Belum ada data error gcast (belum pernah gcast, atau semua terkirim).")
+    blocks = []
+    for label, d in GCAST_ERR["errors"].items():
+        samples = ", ".join(f"<code>{u}</code>" for u in d.get("sample", []))
+        blocks.append(
+            f"<b>{html.escape(label)}</b> - <code>{d.get('count', 0)}</code> user\n"
+            f"&gt; <b>TIPE :</b> <code>{html.escape(str(d.get('type', '-')))}</code>\n"
+            f"&gt; <b>PESAN :</b> <code>{html.escape(str(d.get('msg', '-')))}</code>\n"
+            f"&gt; <b>CONTOH ID :</b> {samples}"
+        )
+    await reply_in_topic(
+        event,
+        f"{E_BOT} <b>DETAIL ERROR GCAST TERAKHIR</b>\n\n"
+        f"&gt; {E_CAL} <b>WAKTU :</b> {GCAST_ERR.get('ts', '-')}\n"
+        f"&gt; {E_CARD} <b>TOTAL :</b> <code>{GCAST_ERR.get('total', 0)}</code>, terkirim <code>{GCAST_ERR.get('sent', 0)}</code>, gagal <code>{GCAST_ERR.get('failed', 0)}</code>\n\n"
+        + "\n\n".join(blocks)
+    )
 
 LIVE_MAP_FILE = os.path.join(DATA_DIR, "live_map.json")
 LIVE_USERS_FILE = os.path.join(DATA_DIR, "live_users.json")
@@ -1620,7 +1973,7 @@ async def live_command(event):
     if not LIVE_GROUP_ID:
         return await event.respond("⚠️ <b>Fitur live chat belum diaktifkan oleh owner.</b>", parse_mode='html')
     arg = (event.pattern_match.group(1) or "").lower()
-    register_user(event.sender_id)
+    await remember_user(event)
     if arg in ("off", "stop", "selesai"):
         LIVE_USERS.discard(event.sender_id)
         live_save_users()
@@ -1632,7 +1985,7 @@ async def live_command(event):
         f"&gt; {E_ARROW} Kirim laporan atau pesan Anda sekarang, pesan akan diteruskan langsung ke admin.\n"
         f"&gt; {E_TIME} Balasan admin akan dikirim ke sini oleh bot.\n"
         f"&gt; {E_CLOVER} Ketik <code>/live off</code> atau tekan tombol di bawah untuk mengakhiri.",
-        buttons=[[Button.inline("❌ Akhiri Live Chat", data="live_off")]],
+        buttons=[[Button.inline("❌ Akhiri", data="live_off")]],
         parse_mode='html'
     )
 
@@ -1689,6 +2042,66 @@ async def live_admin_reply(event):
         LIVE_USERS.discard(uid)
         live_save_users()
         await reply_in_topic(event, "❌ Gagal: user memblokir bot atau akunnya tidak aktif.")
+
+
+@bot.on(events.NewMessage(incoming=True))
+async def capture_group_hash(event):
+    if event.is_private or not event.sender_id:
+        return
+    if not await is_public_group(event.chat_id):
+        return
+    try:
+        inp = await event.get_input_sender()
+        h = getattr(inp, "access_hash", None)
+        if h and USER_HASH.get(event.sender_id) != h:
+            USER_HASH[event.sender_id] = h
+            save_hashes()
+    except Exception:
+        pass
+
+@bot.on(events.NewMessage(pattern=r"(?i)^/synchash(?:@\w+)?\s*$"))
+async def synchash_command(event):
+    if not event.is_private and event.chat_id != LOG_GROUP_ID and not await is_public_group(event.chat_id):
+        return
+    if not await is_bot_admin(event.sender_id):
+        return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    await reply_in_topic(event, f"{E_TIME} <b>Menyinkronkan access hash dari anggota grup publik...</b>")
+    found = 0
+    fixed = 0
+    try:
+        entity = await get_public_group_entity()
+        async for u in bot.iter_participants(entity):
+            h = getattr(u, "access_hash", None)
+            if not h or u.bot:
+                continue
+            found += 1
+            if u.id in BOT_USERS and u.id not in USER_HASH:
+                fixed += 1
+            if USER_HASH.get(u.id) != h:
+                USER_HASH[u.id] = h
+        save_hashes()
+    except Exception as e:
+        await report_error("synchash", e)
+        return await reply_in_topic(event, f"❌ Gagal sinkron: <code>{html.escape(str(e))}</code>")
+    remaining = sum(1 for u in BOT_USERS if u not in USER_HASH)
+    await reply_in_topic(
+        event,
+        f"{E_SPARKLE} <b>SINKRON HASH SELESAI</b>\n\n"
+        f"&gt; {E_CARD} <b>ANGGOTA TERBACA :</b> <code>{found}</code>\n"
+        f"&gt; {E_CLOVER} <b>USER BOT DIPULIHKAN :</b> <code>{fixed}</code>\n"
+        f"&gt; {E_ARROW} <b>MASIH TANPA HASH :</b> <code>{remaining}</code> dari <code>{len(BOT_USERS)}</code> user"
+    )
+
+
+@bot.on(events.NewMessage(incoming=True))
+async def capture_pm_user(event):
+    if event.is_private and event.sender_id:
+        await remember_user(event)
+
+@bot.on(events.CallbackQuery())
+async def capture_pm_callback(event):
+    if event.is_private and event.sender_id:
+        register_user(event.sender_id)
 
 
 bot.run_until_disconnected()
