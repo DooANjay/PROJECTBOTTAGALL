@@ -1,5 +1,5 @@
 import os, asyncio, time, json, re, random, html, functools, traceback
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from telethon import TelegramClient, events, Button
 from telethon.errors import FloodWaitError, UserNotParticipantError, UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError
@@ -445,6 +445,100 @@ def auto_tagall_closed(now=None):
 def close_auto_days_text(days):
     return tmo_days_text(days) if days else "Tidak ada (nonaktif)"
 
+# ================= LIBUR TAGALL =================
+HOLIDAY_FILE = os.path.join(DATA_DIR, "tagall_holidays.json")
+DEFAULT_HOLIDAYS = {"items": [], "next_id": 1}
+
+def load_holidays():
+    if os.path.exists(HOLIDAY_FILE):
+        try:
+            with open(HOLIDAY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                items = []
+                for it in data["items"]:
+                    try:
+                        start = date.fromisoformat(str(it.get("start")))
+                        end = date.fromisoformat(str(it.get("end")))
+                        if end < start:
+                            start, end = end, start
+                        items.append({
+                            "id": int(it.get("id", 0)),
+                            "start": start.isoformat(),
+                            "end": end.isoformat(),
+                            "reason": str(it.get("reason", "Libur")).strip() or "Libur",
+                        })
+                    except Exception:
+                        continue
+                nid = max([i["id"] for i in items] + [0]) + 1
+                return {"items": sorted(items, key=lambda x: (x["start"], x["id"])), "next_id": nid}
+        except Exception:
+            pass
+    return {"items": [], "next_id": 1}
+
+def save_holidays(data):
+    with open(HOLIDAY_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+HOLIDAYS = load_holidays()
+
+def parse_holiday_date(value):
+    value = value.strip()
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            pass
+    raise ValueError("format tanggal tidak valid")
+
+def holiday_active(now=None):
+    today = (now or datetime.now(TZ)).date()
+    for it in HOLIDAYS.get("items", []):
+        try:
+            if date.fromisoformat(it["start"]) <= today <= date.fromisoformat(it["end"]):
+                return it
+        except Exception:
+            continue
+    return None
+
+def holiday_date_text(value):
+    try:
+        return date.fromisoformat(value).strftime("%d-%m-%Y")
+    except Exception:
+        return value
+
+def holiday_range_text(it):
+    return f"{holiday_date_text(it['start'])} s/d {holiday_date_text(it['end'])}"
+
+def holiday_lines(show_all=False):
+    today = datetime.now(TZ).date()
+    rows = []
+    for it in HOLIDAYS.get("items", []):
+        end = date.fromisoformat(it["end"])
+        if not show_all and end < today:
+            continue
+        if date.fromisoformat(it["start"]) <= today <= end:
+            mark = "🔴 Sedang libur"
+        elif date.fromisoformat(it["start"]) > today:
+            mark = "🟡 Akan datang"
+        else:
+            mark = "⚪ Sudah lewat"
+        rows.append(f"&gt; <b>#{it['id']}</b> {mark}\n"
+                    f"   {holiday_range_text(it)}\n"
+                    f"   Alasan: {html.escape(it['reason'])}")
+    return "\n\n".join(rows) if rows else "&gt; Belum ada jadwal libur."
+
+def holiday_notice():
+    it = holiday_active()
+    if not it:
+        return None
+    return (
+        "🔒 <b>TAGALL SEDANG LIBUR</b>\n\n"
+        f"&gt; Periode: <b>{holiday_range_text(it)}</b>\n"
+        f"&gt; Alasan: {html.escape(it['reason'])}\n"
+        "&gt; Layanan tagall dibuka kembali setelah periode libur berakhir."
+    )
+
 def parse_hhmm(value):
     return datetime.strptime(value, "%H:%M").time()
 
@@ -534,14 +628,15 @@ async def menu_command(event):
 BACKUP_FILES = [
     "partners_database.json", "bot_users.json", "bot_user_hashes.json",
     "tagall_history.json", "bot_stats.json", "tmo_schedule.json",
-    "tagall_close_days.json", "live_map.json", "live_users.json", "gcast_errors.json"
+    "tagall_close_days.json", "tagall_holidays.json", "live_map.json", "live_users.json", "gcast_errors.json"
 ]
 
 def reload_all_data():
-    global PARTNERS_DICT, TMO_SCHEDULE, CLOSE_AUTO_SCHEDULE, BOT_USERS, HISTORY, STATS
+    global PARTNERS_DICT, TMO_SCHEDULE, CLOSE_AUTO_SCHEDULE, HOLIDAYS, BOT_USERS, HISTORY, STATS
     PARTNERS_DICT = load_partners()
     TMO_SCHEDULE = load_tmo_schedule()
     CLOSE_AUTO_SCHEDULE = load_close_auto()
+    HOLIDAYS = load_holidays()
     BOT_USERS = load_users()
     h = _load_json(HISTORY_FILE, [])
     HISTORY = h if isinstance(h, list) else []
@@ -1104,7 +1199,8 @@ async def reload_command(event):
         f"&gt; {E_CLOVER} <b>PARTNER :</b> <code>{len(PARTNERS_DICT)}</code>\n"
         f"&gt; {E_CARD} <b>USER BOT :</b> <code>{len(BOT_USERS)}</code>\n"
         f"&gt; {E_TIME} <b>TMO :</b> <code>{tmo_days_text(TMO_SCHEDULE['days']) if TMO_SCHEDULE['days'] else 'Nonaktif'}</code>\n"
-        f"&gt; {E_CAL} <b>CLOSE AUTO :</b> <code>{close_auto_days_text(CLOSE_AUTO_SCHEDULE['days'])}</code>"
+        f"&gt; {E_CAL} <b>CLOSE AUTO :</b> <code>{close_auto_days_text(CLOSE_AUTO_SCHEDULE['days'])}</code>\n"
+        f"&gt; {E_CAL} <b>LIBUR :</b> <code>{libur_txt}</code>"
     )
 
 @bot.on(events.NewMessage(pattern=r'(?i)^/stats(?:@\w+)?\s*$'))
@@ -1124,6 +1220,8 @@ async def stats_command(event):
     active_tmo, tmo_end = tmo_status()
     tmo_txt = f"Aktif sampai {tmo_end.strftime('%H:%M')} WIB" if active_tmo else "Tidak aktif"
     close_txt = "Ditutup hari ini" if auto_tagall_closed() else "Dibuka"
+    _libur_now = holiday_active()
+    libur_txt = f"Libur: {html.escape(_libur_now['reason'])}" if _libur_now else "Tidak ada"
     await reply_in_topic(
         event,
         f"{E_SPARKLE} <b>STATISTIK BOT</b>\n\n"
@@ -1235,6 +1333,111 @@ async def close_auto_off_command(event):
     CLOSE_AUTO_SCHEDULE = {"days": []}
     save_close_auto(CLOSE_AUTO_SCHEDULE)
     await reply_in_topic(event, "✅ Close tagall otomatis dinonaktifkan.")
+
+@bot.on(events.NewMessage(pattern=r"(?i)^/libur(?:@\w+)?(?:\s+(.+))?$"))
+async def libur_command(event):
+    global HOLIDAYS
+    if event.sender_id != OWNER_ID or (not event.is_private and event.chat_id != LOG_GROUP_ID):
+        return
+    raw = (event.pattern_match.group(1) or "").strip()
+    low = raw.lower()
+
+    if not raw or low in ("status", "list", "daftar"):
+        active = holiday_active()
+        head = "🔴 <b>SEDANG LIBUR</b>" if active else "🟢 <b>TIDAK ADA LIBUR HARI INI</b>"
+        return await reply_in_topic(
+            event,
+            f"📅 <b>JADWAL LIBUR TAGALL</b>\n\n{head}\n\n"
+            f"<b>Daftar periode aktif &amp; mendatang:</b>\n{holiday_lines()}\n\n"
+            "<b>Cara mengatur:</b>\n"
+            "&gt; <code>/libur 2026-12-24 2027-01-05 Libur Natal</code>\n"
+            "&gt; <code>/libur 2026-12-24 30 Libur akhir tahun</code> (30 hari)\n"
+            "&gt; <code>/libur hapus 1</code> untuk menghapus periode #1\n"
+            "&gt; <code>/libur off</code> untuk menghapus semua jadwal\n"
+            "&gt; <code>/libur semua</code> untuk melihat termasuk yang sudah lewat"
+        )
+
+    if low in ("off", "reset", "clear"):
+        HOLIDAYS = {"items": [], "next_id": 1}
+        save_holidays(HOLIDAYS)
+        return await reply_in_topic(event, "✅ Semua jadwal libur dihapus. Tagall kembali normal.")
+
+    if low == "semua":
+        return await reply_in_topic(event, f"📅 <b>SEMUA JADWAL LIBUR</b>\n\n{holiday_lines(show_all=True)}")
+
+    m = re.match(r"(?i)^(?:hapus|del|delete)\s+#?(\d+)$", raw)
+    if m:
+        hid = int(m.group(1))
+        items = [x for x in HOLIDAYS["items"] if x["id"] != hid]
+        if len(items) == len(HOLIDAYS["items"]):
+            return await reply_in_topic(event, f"⚠️ Tidak ada jadwal libur dengan nomor #{hid}.")
+        HOLIDAYS["items"] = items
+        save_holidays(HOLIDAYS)
+        return await reply_in_topic(event, f"✅ Jadwal libur #{hid} dihapus.")
+
+    raw = re.sub(r"(?i)^set\s+", "", raw)
+    m = re.match(r"^(\d{4}-\d{2}-\d{2}|\d{2}[-/]\d{2}[-/]\d{4})\s+(?:s/d\s+)?(\d{4}-\d{2}-\d{2}|\d{2}[-/]\d{2}[-/]\d{4}|\d{1,3})\s+(.+)$", raw, re.S)
+    if not m:
+        return await reply_in_topic(
+            event,
+            "⚠️ Format belum benar.\n\n"
+            "&gt; Tanggal: <code>/libur 2026-12-24 2027-01-05 Libur Natal</code>\n"
+            "&gt; Durasi: <code>/libur 2026-12-24 30 Libur akhir tahun</code>\n"
+            "Tanggal bisa ditulis <code>YYYY-MM-DD</code> atau <code>DD-MM-YYYY</code>."
+        )
+    try:
+        start = parse_holiday_date(m.group(1))
+        end_token = m.group(2)
+        if re.fullmatch(r"\d{1,3}", end_token):
+            days = int(end_token)
+            if days < 1 or days > 366:
+                raise ValueError("durasi harus 1 sampai 366 hari")
+            end = start + timedelta(days=days - 1)
+        else:
+            end = parse_holiday_date(end_token)
+        if end < start:
+            start, end = end, start
+        if (end - start).days + 1 > 366:
+            raise ValueError("periode maksimal 366 hari")
+        reason = m.group(3).strip()
+        if not reason:
+            raise ValueError("alasan wajib diisi")
+        if len(reason) > 200:
+            raise ValueError("alasan maksimal 200 karakter")
+    except ValueError as e:
+        return await reply_in_topic(event, f"⚠️ Gagal menyimpan jadwal: <code>{html.escape(str(e))}</code>.")
+
+    for it in HOLIDAYS["items"]:
+        if not (end < date.fromisoformat(it["start"]) or start > date.fromisoformat(it["end"])):
+            return await reply_in_topic(
+                event,
+                f"⚠️ Periode bertabrakan dengan jadwal <b>#{it['id']}</b> "
+                f"({holiday_range_text(it)}). Hapus dulu dengan <code>/libur hapus {it['id']}</code>."
+            )
+
+    item = {"id": HOLIDAYS["next_id"], "start": start.isoformat(),
+            "end": end.isoformat(), "reason": reason}
+    HOLIDAYS["items"].append(item)
+    HOLIDAYS["items"].sort(key=lambda x: (x["start"], x["id"]))
+    HOLIDAYS["next_id"] += 1
+    save_holidays(HOLIDAYS)
+    await reply_in_topic(
+        event,
+        f"✅ <b>LIBUR TAGALL DISIMPAN</b>\n\n"
+        f"&gt; Nomor: <b>#{item['id']}</b>\n"
+        f"&gt; Periode: <b>{holiday_range_text(item)}</b> ({(end - start).days + 1} hari)\n"
+        f"&gt; Alasan: {html.escape(reason)}\n\n"
+        "Selama periode ini, permintaan tagall otomatis dan /tagall manual ditolak."
+    )
+
+@bot.on(events.NewMessage(pattern=r"(?i)^/liburoff$"))
+async def libur_off_command(event):
+    global HOLIDAYS
+    if event.sender_id != OWNER_ID or (not event.is_private and event.chat_id != LOG_GROUP_ID):
+        return
+    HOLIDAYS = {"items": [], "next_id": 1}
+    save_holidays(HOLIDAYS)
+    await reply_in_topic(event, "✅ Semua jadwal libur tagall dihapus.")
 
 async def _process_queue_impl():
     global is_processing, stop_current_tagall
@@ -1395,6 +1598,10 @@ async def handle_public_auto_tagall(event):
     urls = re.findall(r'(https?://\S+|t\.me/\S+)', event.text)
     if not urls: return
 
+    _libur = holiday_notice()
+    if _libur:
+        return await event.respond(_libur, parse_mode='html')
+
     if auto_tagall_closed():
         return await event.respond(
             "🔒 <b>TAGALL DITUTUP OTOMATIS</b>\n\n"
@@ -1487,6 +1694,9 @@ async def public_tagall_command(event):
         return await reply_in_topic(event, f"⚠️ Grup ini bukan grup publik yang diatur. ID grup ini: <code>{event.chat_id}</code>")
     if not await is_bot_admin(event.sender_id):
         return await reply_in_topic(event, "⚠️ Perintah ini khusus admin.")
+    _libur = holiday_notice()
+    if _libur:
+        return await reply_in_topic(event, _libur)
     now = time.time()
     last = MANUAL_TAGALL_COOLDOWN.get(event.sender_id, 0)
     if now - last < 60:
